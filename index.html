@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sales Analytics Dashboard</title>
+    <!-- Load Tailwind CSS for utility styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Chart.js for data visualization -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+    <style>
+        /* Define Inter font */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f4f7f9;
+        }
+        .kpi-card {
+            /* Custom shadow for a lifted look */
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.1);
+            transition: transform 0.2s, opacity 0.3s;
+        }
+        .kpi-card:hover {
+            /* Slight lift on hover */
+            transform: translateY(-2px);
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.1), 0 4px 6px rgba(0, 0, 0, 0.05);
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8">
+
+    <div class="max-w-7xl mx-auto">
+        <h1 class="text-3xl sm:text-4xl font-extrabold text-gray-800 mb-6 border-b-4 border-indigo-500 pb-2 rounded-sm">
+            Sales KPI Dashboard
+        </h1>
+
+        <!-- Filtering Controls (NEW SECTION) -->
+        <div class="bg-white p-5 rounded-xl shadow-lg mb-8 flex flex-col md:flex-row gap-4 items-end">
+            <div class="flex-1 w-full">
+                <label for="startDate" class="block text-sm font-medium text-gray-700">Start Date</label>
+                <input type="date" id="startDate" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border focus:ring-indigo-500 focus:border-indigo-500">
+            </div>
+            <div class="flex-1 w-full">
+                <label for="endDate" class="block text-sm font-medium text-gray-700">End Date</label>
+                <input type="date" id="endDate" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border focus:ring-indigo-500 focus:border-indigo-500">
+            </div>
+            <button id="applyFilters" class="w-full md:w-auto px-6 py-2 bg-indigo-600 text-white font-semibold rounded-lg shadow-md hover:bg-indigo-700 transition duration-150">
+                Apply Filters
+            </button>
+        </div>
+        
+        <!-- Loading Indicator -->
+        <div id="loading" class="text-center py-10 hidden">
+            <svg class="animate-spin h-8 w-8 text-indigo-600 mx-auto" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            <p class="mt-2 text-indigo-600">Fetching the latest sales data...</p>
+        </div>
+
+
+        <!-- KPI Summary Cards -->
+        <div id="kpi-container" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-12 transition-opacity duration-300">
+            <!-- Initial loading message (will be replaced by KPIs) -->
+            <div class="col-span-4 text-center p-8 text-gray-500">Loading data...</div>
+        </div>
+
+        <!-- Charts Section -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+            <!-- Daily Sales & Profit Chart (COMBINED CHART) -->
+            <div class="bg-white p-6 rounded-xl shadow-lg">
+                <h2 class="text-xl font-semibold text-gray-700 mb-4">Daily Sales vs. Profit Trend (Filtered)</h2>
+                <div class="h-80">
+                    <canvas id="salesProfitChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Top Products Chart (Unfiltered) -->
+            <div class="bg-white p-6 rounded-xl shadow-lg">
+                <h2 class="text-xl font-semibold text-gray-700 mb-4">Top 10 Products (Overall)</h2>
+                <div class="h-80">
+                    <canvas id="topProductsChart"></canvas>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <script>
+        // Set the base URL for the FastAPI server
+        const API_BASE_URL = 'http://127.0.0.1:8000';
+        
+        // Variables to hold Chart.js instances for dynamic updates
+        let salesProfitChartInstance = null; 
+        let topProductsChartInstance = null;
+        
+        /** Mapping for safe Tailwind border classes */
+        const colorMap = {
+            "indigo-600": "border-indigo-600",
+            "green-600": "border-green-600",
+            "yellow-600": "border-yellow-600",
+            "blue-600": "border-blue-600",
+        };
+
+        /** Shows/hides the loading spinner and fades the content. */
+        function toggleLoading(isLoading) {
+            document.getElementById('loading').classList.toggle('hidden', !isLoading);
+            document.getElementById('kpi-container').style.opacity = isLoading ? 0.4 : 1;
+            document.querySelector('.grid.grid-cols-1.lg\\:grid-cols-2').style.opacity = isLoading ? 0.4 : 1;
+        }
+
+
+        /**
+         * Helper function for fetching data from the API with parameters and error handling.
+         * @param {string} endpoint - The API path (e.g., '/kpi/summary').
+         * @param {Object} params - Query parameters (e.g., {start_date: '2023-01-01'}).
+         * @returns {Promise<Object|Array|null>} - The JSON data or null on failure.
+         */
+        async function fetchData(endpoint, params = {}) {
+            const query = new URLSearchParams(params).toString();
+            const url = `${API_BASE_URL}${endpoint}${query ? '?' + query : ''}`;
+            
+            try {
+                const response = await fetch(url);
+                if (!response.ok) {
+                    const errorDetail = await response.json().catch(() => ({}));
+                    if (response.status === 404 && errorDetail.detail) {
+                        throw new Error(`404: ${errorDetail.detail}`);
+                    }
+                    throw new Error(`HTTP error! Status: ${response.status}`);
+                }
+                return await response.json();
+            } catch (error) {
+                console.error(`Error fetching ${endpoint}:`, error);
+                const container = document.getElementById('kpi-container');
+                container.innerHTML = `<p class="text-red-600 col-span-4 text-center p-4">
+                    ERROR: ${error.message}. Please check your FastAPI server and ensure your date filters are valid.
+                </p>`;
+                
+                // Clear charts on error
+                if (salesProfitChartInstance) salesProfitChartInstance.destroy();
+                if (topProductsChartInstance) topProductsChartInstance.destroy();
+                salesProfitChartInstance = null;
+                topProductsChartInstance = null;
+                
+                return null;
+            }
+        }
+
+        // Helper function to format currency
+        const formatCurrency = (value) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
+
+        // Retrieves the currently selected dates from the input fields
+        function getFilterDates() {
+            const start = document.getElementById('startDate').value;
+            const end = document.getElementById('endDate').value;
+            
+            const params = {};
+            if (start) params.start_date = start;
+            if (end) params.end_date = end;
+            
+            return params;
+        }
+
+        // --- 1. RENDER KPI SUMMARY (FILTERED) ---
+        async function renderKpiSummary(params = {}) {
+            const summary = await fetchData('/kpi/summary', params);
+            const container = document.getElementById('kpi-container');
+            
+            container.innerHTML = ''; // Clear previous content
+
+            if (!summary) return; 
+
+            const kpis = [
+                { title: "Total Sales", value: formatCurrency(summary.total_sales), icon: "💸", color: "indigo-600" },
+                { title: "Total Profit", value: formatCurrency(summary.total_profit), icon: "📈", color: "green-600" },
+                { title: "Total Orders", value: summary.total_orders.toLocaleString(), icon: "📦", color: "yellow-600" },
+                { title: "Avg. Order Value", value: formatCurrency(summary.avg_order_value), icon: "🎯", color: "blue-600" }
+            ];
+
+            container.innerHTML = kpis.map(kpi => `
+                <div class="kpi-card bg-white p-6 rounded-xl border-b-4 ${colorMap[kpi.color]}">
+                    <div class="flex items-center space-x-3">
+                        <span class="text-3xl">${kpi.icon}</span>
+                        <div>
+                            <p class="text-sm font-medium text-gray-500">${kpi.title}</p>
+                            <p class="text-2xl sm:text-3xl font-bold text-gray-900 mt-1">${kpi.value}</p>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        // --- 2. RENDER DAILY SALES & PROFIT CHART (FILTERED) ---
+        async function renderSalesProfitChart(params = {}) {
+            // Fetch both sales and profit data concurrently
+            const [salesData, profitData] = await Promise.all([
+                fetchData('/sales/daily', params),
+                fetchData('/profit/daily', params)
+            ]);
+            
+            const ctx = document.getElementById('salesProfitChart').getContext('2d');
+            
+            // Destroy previous chart instance before creating a new one
+            if (salesProfitChartInstance) {
+                salesProfitChartInstance.destroy();
+                salesProfitChartInstance = null;
+            }
+
+            if (!salesData || !profitData || salesData.length === 0) {
+                 // Initialize an empty chart if no data
+                 salesProfitChartInstance = new Chart(ctx, { type: 'line', data: { datasets: [] }, options: { responsive: true, maintainAspectRatio: false } });
+                 return; 
+            }
+
+            // Data preparation
+            const labels = salesData.map(d => d.Date);
+            const profitMap = profitData.reduce((acc, item) => {
+                acc[item.Date] = item.Profit;
+                return acc;
+            }, {});
+            
+            const salesValues = salesData.map(d => d.TotalSales);
+            // Ensure profit data aligns with sales dates (default to 0 if date missing)
+            const profitValues = salesData.map(d => profitMap[d.Date] || 0); 
+
+            salesProfitChartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [
+                        {
+                            label: 'Total Daily Sales',
+                            data: salesValues,
+                            borderColor: 'rgb(79, 70, 229)', // indigo-600
+                            backgroundColor: 'rgba(79, 70, 229, 0.1)',
+                            fill: true,
+                            tension: 0.3,
+                            pointRadius: 3,
+                            yAxisID: 'y'
+                        },
+                        {
+                            label: 'Total Daily Profit',
+                            data: profitValues,
+                            borderColor: 'rgb(16, 185, 129)', // emerald-500
+                            backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                            fill: false,
+                            tension: 0.3,
+                            pointRadius: 3,
+                            yAxisID: 'y'
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    interaction: {
+                        mode: 'index',
+                        intersect: false,
+                    },
+                    scales: {
+                        y: {
+                            type: 'linear',
+                            display: true,
+                            position: 'left',
+                            title: { display: true, text: 'Amount (USD)' },
+                            ticks: {
+                                callback: function(value) { return formatCurrency(value, 0); }
+                            }
+                        },
+                        x: {
+                            title: { display: true, text: 'Date' }
+                        }
+                    },
+                    plugins: {
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    let label = context.dataset.label || '';
+                                    if (label) { label += ': '; }
+                                    if (context.parsed.y !== null) {
+                                        label += formatCurrency(context.parsed.y);
+                                    }
+                                    return label;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        
+        // --- 3. RENDER TOP PRODUCTS CHART (UNFILTERED) ---
+        async function renderTopProductsChart() {
+            // Fetch top 10 products
+            const topProducts = await fetchData('/top-products?limit=10'); 
+            const ctx = document.getElementById('topProductsChart').getContext('2d');
+            
+            if(topProductsChartInstance) {
+                topProductsChartInstance.destroy();
+                topProductsChartInstance = null;
+            }
+
+            if (!topProducts) return;
+
+            const labels = topProducts.map(p => p.Product);
+            const data = topProducts.map(p => p.TotalSales);
+
+            topProductsChartInstance = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: 'Total Sales',
+                        data: data,
+                        backgroundColor: 'rgba(239, 68, 68, 0.8)', // red-500
+                        borderColor: 'rgba(239, 68, 68, 1)',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    indexAxis: 'y', // Horizontal bars
+                    scales: {
+                        x: {
+                            beginAtZero: true,
+                            title: { display: true, text: 'Total Sales (USD)' },
+                            ticks: {
+                                callback: function(value) { return formatCurrency(value, 0); }
+                            }
+                        },
+                        y: {
+                            // Category scale for product names
+                        }
+                    },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    return `Sales: ${formatCurrency(context.parsed.x)}`;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        
+        // --- MAIN APPLICATION LOGIC ---
+        async function runDashboard() {
+            toggleLoading(true);
+            
+            const filterParams = getFilterDates();
+
+            // Run all dashboard components with the current filter parameters
+            const kpiPromise = renderKpiSummary(filterParams);
+            const salesProfitPromise = renderSalesProfitChart(filterParams); 
+            // Top products is run without filters, as designed
+            const topProductsPromise = renderTopProductsChart(); 
+            
+            await Promise.all([kpiPromise, salesProfitPromise, topProductsPromise]);
+
+            toggleLoading(false);
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            // Set default date range (e.g., last 90 days)
+            const today = new Date();
+            const last90Days = new Date(today);
+            last90Days.setDate(today.getDate() - 90);
+
+            const formatDate = (d) => d.toISOString().split('T')[0];
+            
+            document.getElementById('endDate').value = formatDate(today);
+            document.getElementById('startDate').value = formatDate(last90Days);
+
+            // Initial load with default dates
+            runDashboard();
+
+            // Event listener for the Apply Filters button
+            document.getElementById('applyFilters').addEventListener('click', runDashboard);
+        });
+    </script>
+</body>
+</html>
